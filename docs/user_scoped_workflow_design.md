@@ -21,8 +21,7 @@ Creating a dish starts from a PyRAT cross. The cross suggestions on
 `src/metazebrobot/api_server.py`: up to 100 cached crosses that have active
 dishes or no dishes, across all owners, ordered by active-dish count then
 `cross_id` descending. There is no per-user filter. Finding a colleague's cross
-(Zhao Peixiong, PyRAT `responsible_id` 135, cross 19234) took a manual DB
-search.
+(cross 19234) took a manual DB search.
 
 Crosses set up after the last cache sync are not suggested. Typing the ID still
 works, because `_load_cross_prefill` falls back to a live PyRAT
@@ -38,8 +37,8 @@ works, because `_load_cross_prefill` falls back to a live PyRAT
 - **User identity.** There is no login. `POST /set-user` stores a username in
   the `metazebrobot_user` cookie; `_current_user` reads it and falls back to the
   first name in `~/.pyrat_user_mapping.json`. `_pyrat_user_id` maps that
-  username to a PyRAT user id through the same file (16 users; Zhao is not in
-  it). See [`web_pages.md`](web_pages.md), "Global UI".
+  username to a PyRAT user id through the same file (16 users; that colleague is
+  not in it). See [`web_pages.md`](web_pages.md), "Global UI".
 - **Live, user-scoped PyRAT views already exist.** `/pyrat/crossings/` and
   `/pyrat/tanks/` pass `responsible_id` to PyRAT `api/v3` when the mapping has
   the current user, and the crossings table links each cross to
@@ -48,7 +47,7 @@ works, because `_load_cross_prefill` falls back to a live PyRAT
   `tanks/crossings` by `responsible_id` is in use, not a guess.
 - **Dish ownership is a name string.** `dishes.responsible` is free text,
   prefilled from PyRAT `responsible_fullname` and editable on the form. Values
-  are inconsistent (both "Delahanty Jeremy" and "Jeremy Delahanty" occur).
+  are inconsistent (both "Lovelace Ada" and "Ada Lovelace" occur).
   Fish (`fish_subjects`) have no owner field; they belong to a dish.
 
 ## Principle
@@ -60,7 +59,7 @@ crosses without dishes"). Use the cache for bulk or historical derivation
 ## Proposed pieces (incremental)
 
 1. **Complete the user mapping.** Add every lab member who uses the app to the
-   username to PyRAT id mapping (Zhao first). Consider moving it from a file in
+   username to PyRAT id mapping (that colleague first). Consider moving it from a file in
    the service user's home directory into the database so it can be edited and
    backed up with everything else.
 2. **"My crosses" view.** Build on `/pyrat/crossings/` rather than a new page:
@@ -156,8 +155,8 @@ people. Agreed design, built in this order:
   (`_screening_indicator_suggestions` in `api_server.py`). A PyRAT strain named
   `EXPERIMENTAL` parses to no constructs, so cross 19234's mCherry screen had to be typed by hand. Possible
   sources: PyRAT's transgene records for the parent tanks or strain, or a
-  per-cross indicator entered once. Jeremy to check what PyRAT records for
+  per-cross indicator entered once. The operator to check what PyRAT records for
   these crosses first.
 - **Name format for `responsible`.** Default to PyRAT's own form
-  (`responsible_fullname`, "Last First", e.g. "Zhao Peixiong") when normalizing;
-  Jeremy to confirm against PyRAT before any backfill.
+  (`responsible_fullname`, "Last First", e.g. "Lovelace Ada") when normalizing;
+  the operator to confirm against PyRAT before any backfill.
