@@ -208,6 +208,7 @@ def tmp_db_path(tmp_path_factory) -> Path:
             notes TEXT,
             image_filename TEXT,
             data TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(dish_id, check_time)
         )
     """)
