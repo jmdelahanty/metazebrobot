@@ -1424,81 +1424,131 @@ class DataManager:
             if conn:
                 conn.close()
 
-    def _save_quality_checks(self, cursor, dish_id: str, quality_checks: Dict[str, Any]):
-        """Save quality checks for a dish."""
-        # Delete existing quality checks for this dish
-        cursor.execute("DELETE FROM quality_checks WHERE dish_id = ?", (dish_id,))
+    _QUALITY_CHECK_COLUMNS = (
+        "fed", "feed_type", "water_changed", "vol_water_changed",
+        "num_dead", "notes", "image_filename", "data",
+    )
 
-        # Insert new quality checks
+    @classmethod
+    def _upsert_quality_check(cls, cursor, dish_id: str, check_time: str,
+                              values: Dict[str, Any]) -> None:
+        """Write one check, keeping its row (id, created_at) when it exists.
+
+        ``values`` maps every _QUALITY_CHECK_COLUMNS name to its new value.
+        """
+        assignments = ", ".join(f"{col} = ?" for col in cls._QUALITY_CHECK_COLUMNS)
+        params = [values[col] for col in cls._QUALITY_CHECK_COLUMNS]
+        cursor.execute(
+            f"UPDATE quality_checks SET {assignments} WHERE dish_id = ? AND check_time = ?",
+            (*params, dish_id, check_time),
+        )
+        if cursor.rowcount == 0:
+            columns = ", ".join(cls._QUALITY_CHECK_COLUMNS)
+            placeholders = ", ".join("?" for _ in cls._QUALITY_CHECK_COLUMNS)
+            cursor.execute(
+                f"INSERT INTO quality_checks (dish_id, check_time, {columns}) "
+                f"VALUES (?, ?, {placeholders})",
+                (dish_id, check_time, *params),
+            )
+
+    def _save_quality_checks(self, cursor, dish_id: str, quality_checks: Dict[str, Any]):
+        """Sync a dish's quality checks with ``quality_checks`` (keyed by check_time).
+
+        Existing checks are updated in place, so a dish save keeps each
+        check's id and created_at; checks no longer listed are deleted.
+        """
+        quality_checks = quality_checks or {}
+        existing = {row[0] for row in cursor.execute(
+            "SELECT check_time FROM quality_checks WHERE dish_id = ?", (dish_id,))}
+        for check_time in existing - set(quality_checks):
+            cursor.execute("DELETE FROM quality_checks WHERE dish_id = ? AND check_time = ?",
+                           (dish_id, check_time))
+
         for check_time, check_data in quality_checks.items():
-            cursor.execute("""
-            INSERT INTO quality_checks
-            (dish_id, check_time, fed, feed_type, water_changed,
-             vol_water_changed, num_dead, notes, image_filename, data)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                dish_id,
-                check_time,
-                check_data.get('fed'),
-                check_data.get('feed_type'),
-                check_data.get('water_changed'),
-                check_data.get('vol_water_changed'),
-                check_data.get('num_dead'),
-                check_data.get('notes'),
-                check_data.get('image_filename'),
-                json.dumps(check_data)
-            ))
+            self._upsert_quality_check(cursor, dish_id, check_time, {
+                "fed": check_data.get('fed'),
+                "feed_type": check_data.get('feed_type'),
+                "water_changed": check_data.get('water_changed'),
+                "vol_water_changed": check_data.get('vol_water_changed'),
+                "num_dead": check_data.get('num_dead'),
+                "notes": check_data.get('notes'),
+                "image_filename": check_data.get('image_filename'),
+                "data": json.dumps(check_data),
+            })
+
+    _SCREENING_STEP_COLUMNS = (
+        "dpf_screened", "indicators_screened", "pigment_screened", "criteria",
+        "count_screened_this_step", "count_before_step", "count_after_step", "number_kept",
+        "number_removed_pigmented", "number_removed_negative", "number_removed_other",
+        "tricaine_used", "notes", "screened_by",
+    )
+    _ALLOCATION_COLUMNS = (
+        "bucket", "disposition", "count", "destination_dish_id", "derived_dish_id",
+        "notes", "recorded_by",
+    )
 
     def _save_screening_steps(self, cursor, dish_id: str, screening_results: Optional[Dict[str, Any]]):
-        """Save screening steps for a dish to the normalized table."""
-        # Delete existing screening steps for this dish
-        cursor.execute("DELETE FROM screening_steps WHERE dish_id = ?", (dish_id,))
-        cursor.execute("DELETE FROM screening_step_allocations WHERE dish_id = ?", (dish_id,))
+        """Sync a dish's screening steps and their allocations.
+
+        Steps are matched on screening_datetime and updated in place, so a
+        dish save keeps each step's id and created_at. A step's allocations
+        are rewritten only when they changed. Steps no longer listed are
+        deleted with their allocations.
+        """
+        screenings = (screening_results or {}).get('screenings', []) or []
+        wanted = {step.get('screening_datetime') for step in screenings}
+        existing = {row[0] for row in cursor.execute(
+            "SELECT screening_datetime FROM screening_steps WHERE dish_id = ?", (dish_id,))}
+        existing |= {row[0] for row in cursor.execute(
+            "SELECT screening_datetime FROM screening_step_allocations WHERE dish_id = ?", (dish_id,))}
+        for screening_datetime in existing - wanted:
+            cursor.execute("DELETE FROM screening_steps WHERE dish_id = ? AND screening_datetime = ?",
+                           (dish_id, screening_datetime))
+            cursor.execute("DELETE FROM screening_step_allocations "
+                           "WHERE dish_id = ? AND screening_datetime = ?",
+                           (dish_id, screening_datetime))
 
         if not screening_results:
             return
 
-        # Insert screening steps
-        screenings = screening_results.get('screenings', [])
         for step in screenings:
-            # Serialize indicators_screened list to JSON
+            screening_datetime = step.get('screening_datetime')
             indicators = step.get('indicators_screened', [])
             indicators_json = json.dumps(indicators) if isinstance(indicators, list) else indicators
-            cursor.execute("""
-            INSERT INTO screening_steps
-            (dish_id, screening_datetime, dpf_screened, indicators_screened,
-             pigment_screened, criteria, count_screened_this_step, count_before_step, count_after_step, number_kept,
-             number_removed_pigmented, number_removed_negative, number_removed_other,
-             tricaine_used, notes, screened_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                dish_id,
-                step.get('screening_datetime'),
-                step.get('dpf_screened'),
-                indicators_json,
-                step.get('pigment_screened', False),
-                step.get('criteria'),
-                step.get('count_screened_this_step'),
-                step.get('count_before_step'),
-                step.get('count_after_step'),
-                step.get('number_kept'),
-                step.get('number_removed_pigmented'),
-                step.get('number_removed_negative'),
-                step.get('number_removed_other'),
-                step.get('tricaine_used', False),
-                step.get('notes'),
-                step.get('screened_by'),
-            ))
+            values = {
+                "dpf_screened": step.get('dpf_screened'),
+                "indicators_screened": indicators_json,
+                "pigment_screened": step.get('pigment_screened', False),
+                "criteria": step.get('criteria'),
+                "count_screened_this_step": step.get('count_screened_this_step'),
+                "count_before_step": step.get('count_before_step'),
+                "count_after_step": step.get('count_after_step'),
+                "number_kept": step.get('number_kept'),
+                "number_removed_pigmented": step.get('number_removed_pigmented'),
+                "number_removed_negative": step.get('number_removed_negative'),
+                "number_removed_other": step.get('number_removed_other'),
+                "tricaine_used": step.get('tricaine_used', False),
+                "notes": step.get('notes'),
+                "screened_by": step.get('screened_by'),
+            }
+            params = [values[col] for col in self._SCREENING_STEP_COLUMNS]
+            assignments = ", ".join(f"{col} = ?" for col in self._SCREENING_STEP_COLUMNS)
+            cursor.execute(
+                f"UPDATE screening_steps SET {assignments} "
+                "WHERE dish_id = ? AND screening_datetime = ?",
+                (*params, dish_id, screening_datetime),
+            )
+            if cursor.rowcount == 0:
+                columns = ", ".join(self._SCREENING_STEP_COLUMNS)
+                placeholders = ", ".join("?" for _ in self._SCREENING_STEP_COLUMNS)
+                cursor.execute(
+                    f"INSERT INTO screening_steps (dish_id, screening_datetime, {columns}) "
+                    f"VALUES (?, ?, {placeholders})",
+                    (dish_id, screening_datetime, *params),
+                )
 
-            for allocation in step.get('allocations', []) or []:
-                cursor.execute("""
-                INSERT INTO screening_step_allocations
-                (dish_id, screening_datetime, bucket, disposition, count, destination_dish_id, derived_dish_id,
-                 notes, recorded_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    dish_id,
-                    step.get('screening_datetime'),
+            new_allocations = [
+                (
                     allocation.get('bucket'),
                     allocation.get('disposition'),
                     allocation.get('count'),
@@ -1506,7 +1556,25 @@ class DataManager:
                     allocation.get('derived_dish_id') or allocation.get('destination_dish_id'),
                     allocation.get('notes'),
                     allocation.get('recorded_by'),
-                ))
+                )
+                for allocation in step.get('allocations', []) or []
+            ]
+            columns = ", ".join(self._ALLOCATION_COLUMNS)
+            current_allocations = [tuple(row) for row in cursor.execute(
+                f"SELECT {columns} FROM screening_step_allocations "
+                "WHERE dish_id = ? AND screening_datetime = ? ORDER BY id",
+                (dish_id, screening_datetime),
+            )]
+            if current_allocations != new_allocations:
+                cursor.execute("DELETE FROM screening_step_allocations "
+                               "WHERE dish_id = ? AND screening_datetime = ?",
+                               (dish_id, screening_datetime))
+                placeholders = ", ".join("?" for _ in self._ALLOCATION_COLUMNS)
+                cursor.executemany(
+                    f"INSERT INTO screening_step_allocations (dish_id, screening_datetime, {columns}) "
+                    f"VALUES (?, ?, {placeholders})",
+                    [(dish_id, screening_datetime, *row) for row in new_allocations],
+                )
 
         # Update the dish's screening result columns
         cursor.execute("""
@@ -2614,23 +2682,16 @@ class DataManager:
             with self.get_connection() as conn:
                 conn.execute('BEGIN IMMEDIATE')
                 self._refresh_dish_inventory(conn, dish_id)
-                conn.execute("""
-                    INSERT OR REPLACE INTO quality_checks
-                    (dish_id, check_time, fed, feed_type, water_changed,
-                     vol_water_changed, num_dead, notes, image_filename, data)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    dish_id,
-                    check_data["check_time"],
-                    check_data.get("fed", False),
-                    check_data.get("feed_type"),
-                    check_data.get("water_changed", False),
-                    check_data.get("vol_water_changed"),
-                    check_data.get("num_dead", 0),
-                    check_data.get("notes"),
-                    check_data.get("image_filename"),
-                    json.dumps(check_data),
-                ))
+                self._upsert_quality_check(conn.cursor(), dish_id, check_data["check_time"], {
+                    "fed": check_data.get("fed", False),
+                    "feed_type": check_data.get("feed_type"),
+                    "water_changed": check_data.get("water_changed", False),
+                    "vol_water_changed": check_data.get("vol_water_changed"),
+                    "num_dead": check_data.get("num_dead", 0),
+                    "notes": check_data.get("notes"),
+                    "image_filename": check_data.get("image_filename"),
+                    "data": json.dumps(check_data),
+                })
                 self._refresh_dish_inventory(conn, dish_id)
                 conn.commit()
                 return True
